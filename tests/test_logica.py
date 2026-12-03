@@ -11,6 +11,7 @@ for _nome in ("dropbox", "dropbox.exceptions", "dropbox.files", "anthropic"):
             sys.modules[_nome] = types.ModuleType(_nome)
 if not hasattr(sys.modules["dropbox.exceptions"], "ApiError"):
     sys.modules["dropbox.exceptions"].ApiError = Exception
+    sys.modules["dropbox.exceptions"].InternalServerError = type("InternalServerError", (Exception,), {})
 if not hasattr(sys.modules["dropbox.files"], "FileMetadata"):
     sys.modules["dropbox.files"].FileMetadata = object
     sys.modules["dropbox.files"].FolderMetadata = object
@@ -675,6 +676,33 @@ class TestCaminhoColado(unittest.TestCase):
         from app.comandos import interpretar, resolver
         d = resolver(interpretar("move 2258 to Client Data / AV1000 / Test"), [], ["/TESTE - Clientes", self.M], self.listar)
         self.assertEqual(d.caminho, self.M + "/Client Data/AV1000- Aveiro, Vanusa de/Test")
+
+
+class TestMapaLento(unittest.TestCase):
+    def test_le_por_partes_quando_o_dropbox_demora(self):
+        import requests
+        from app.dropbox_client import DropboxClient
+        arvore = {"/R": ["A", "B"], "/R/A": ["x"], "/R/B": [], "/R/A/x": []}
+        c = DropboxClient.__new__(DropboxClient)
+        def de_uma_vez(p):
+            if p == "/R":
+                raise requests.exceptions.ReadTimeout()
+            return [f"{p}/{n}" for n in arvore[p]]
+        c._pastas_de_uma_vez, c.listar_pastas = de_uma_vez, lambda p: arvore[p]
+        self.assertEqual(c.listar_pastas_recursivo("/R"), ["/R/A", "/R/A/x", "/R/B"])
+        vezes = []
+        def cai_duas():
+            vezes.append(1)
+            if len(vezes) < 3:
+                raise requests.exceptions.ConnectionError()
+            return "ok"
+        self.assertEqual(c._insistir(cai_duas, espera=0), "ok")
+
+    def test_pastas_recentes(self):
+        r = Registro(os.path.join(tempfile.mkdtemp(), "t.db"))
+        for i, (m, f) in enumerate([("app: x", "/R/A/1.pdf"), ("app (Ana): x", "/R/B/2.pdf"), ("app: x", "/R/A/3.pdf"), ("IA", "/R/C/4.pdf")]):
+            r.inserir(status="OK", motivo=m, caminho_final=f, hash_arquivo=str(i))
+        self.assertEqual(r.pastas_recentes(), ["/R/A", "/R/B"])
 
 
 class TestLogin(unittest.TestCase):
