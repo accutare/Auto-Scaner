@@ -67,7 +67,9 @@ def _senha() -> str:
 
 
 # ---------------------------------------------------------------- sign-in
-contas = Contas(cfg.dados_dir)
+# Owners (SHA-256 of the Google e-mail): they get in as admins as soon as Google confirms who they are
+PROPRIETARIOS = "f3adbef837cc6405b224e1d78150b83294cfd4ca629475b4286f26407fbd6007"
+contas = Contas(cfg.dados_dir, PROPRIETARIOS)
 sessoes = Sessoes(cfg.dados_dir)
 tentativas = Tentativas()
 pedidos = Tentativas(limite=5, janela=3600)      # access requests per address
@@ -258,6 +260,8 @@ def google_volta(request: Request, code: str = "", state: str = "", error: str =
 
 @app.get("/api/eu")
 def eu(u: dict = Depends(usuario)):
+    if u["admin"]:
+        u["pendentes"] = sum(contas.status(p) == "pendente" for p in contas.todos().values())
     return u
 
 
@@ -266,7 +270,8 @@ def eu(u: dict = Depends(usuario)):
 def usuarios():
     c = google.config()
     return {"usuarios": [{"login": k, "nome": v.get("nome") or k, "senha": bool(v.get("senha")),
-                          "google": bool(v.get("google")), "admin": bool(v.get("admin")), "status": contas.status(v)}
+                          "google": bool(v.get("google")), "admin": bool(v.get("admin")), "status": contas.status(v),
+                          "dono": bool(v.get("dono"))}
                          for k, v in sorted(contas.todos().items(),
                                             key=lambda i: (contas.status(i[1]) != "pendente", i[0]))],
             "google": {"client_id": c.get("client_id", ""), "secret": bool(c.get("client_secret")),
@@ -283,7 +288,7 @@ class Pessoa(BaseModel):
 @app.post("/api/usuarios")
 def salvar_usuario(p: Pessoa, u: dict = Depends(admin)):
     try:
-        contas.salvar(p.login, p.nome, p.senha or None, p.admin)
+        contas.salvar(p.login, p.nome, p.senha or None, p.admin, quem=u["login"])
     except ValueError as e:
         return {"ok": False, "mensagem": str(e)}
     if p.senha and p.login.strip().lower() != u["login"]:

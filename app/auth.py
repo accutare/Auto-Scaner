@@ -71,9 +71,12 @@ class Contas:
     Anyone may ask for access, with a password or with Google; an admin approves. Accounts saved before
     this existed have no status and count as ativo."""
     MAX_PENDENTES = 200
+    DONO = "The owner's access can't be changed by someone else."
 
-    def __init__(self, pasta: str):
+    def __init__(self, pasta: str, donos: str = ""):
+        """donos: SHA-256 of the owners' e-mails, comma separated. They become admins when Google confirms them."""
         self.arq = os.path.join(pasta, "usuarios.json")
+        self.donos = {d.strip().lower() for d in donos.split(",") if d.strip()}
         self.trava = threading.Lock()
 
     def todos(self) -> dict:
@@ -99,7 +102,7 @@ class Contas:
         _gravar(self.arq, todos)
 
     def salvar(self, login: str, nome: str = "", senha: str | None = None, admin: bool = False,
-               conferir_senha: bool = True) -> dict:
+               conferir_senha: bool = True, quem: str = "") -> dict:
         """Admin adds or edits a person. A new person is active straight away."""
         k = _chave(login)
         if not k or len(k) > 120:
@@ -109,7 +112,9 @@ class Contas:
         with self.trava:
             todos = self.todos()
             u = todos.get(k) or {"status": "ativo"}
-            u.update(nome=(nome or u.get("nome") or k).strip()[:80], admin=bool(admin))
+            if u.get("dono") and _chave(quem) != k:
+                raise ValueError(self.DONO)
+            u.update(nome=(nome or u.get("nome") or k).strip()[:80], admin=bool(admin or u.get("dono")))
             if senha:
                 u["senha"] = hash_senha(senha)
             if not u.get("senha") and "@" not in k:
@@ -126,6 +131,8 @@ class Contas:
             u = todos.get(_chave(login))
             if not u:
                 raise ValueError("This person no longer exists.")
+            if u.get("dono"):
+                raise ValueError(self.DONO)
             u["status"] = status
             if admin is not None:
                 u["admin"] = bool(admin)
@@ -134,7 +141,8 @@ class Contas:
     def remover(self, login: str) -> None:
         with self.trava:
             todos = self.todos()
-            todos.pop(_chave(login), None)
+            if (todos.pop(_chave(login), None) or {}).get("dono"):
+                raise ValueError(self.DONO)
             self._guardar(todos)
 
     def trocar_senha(self, login: str, atual: str, nova: str) -> None:
@@ -183,6 +191,13 @@ class Contas:
         with self.trava:
             todos = self.todos()
             u = todos.get(k)
+            if hashlib.sha256(k.encode()).hexdigest() in self.donos:
+                if not (u and u.get("dono")):
+                    # a password typed before Google confirmed the owner is dropped
+                    todos[k] = {"nome": (nome or k).strip()[:80], "google": True, "admin": True, "dono": True,
+                                "status": "ativo"}
+                    _gravar(self.arq, todos)
+                return "ativo"
             if not u:
                 self._pedir(todos, k, {"nome": (nome or k).strip()[:80], "google": True})
                 return "pendente"

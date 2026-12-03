@@ -492,7 +492,14 @@ function confirmar() {
 
 // ---------- who is signed in, people and sign-in (admin) ----------
 let eu = null;
-api("/api/eu").then(u => { eu = u; $("#eu").textContent = u.nome; $("#btnContas").hidden = !u.admin; }).catch(() => {});
+async function quemSou() {
+  try {
+    eu = await api("/api/eu"); $("#eu").textContent = eu.nome; $("#btnContas").hidden = !eu.admin;
+    $("#btnContas").textContent = eu.pendentes ? `Users (${eu.pendentes} waiting)` : "Users";
+    $("#btnContas").classList.toggle("p", !!eu.pendentes);
+  } catch (e) {}
+}
+quemSou(); setInterval(quemSou, 60000);
 $("#btnSair").onclick = async () => { try { await api("/api/sair", {}); } catch (e) {} location.href = "/login"; };
 function aviso(el, texto, ok) { el.textContent = texto; el.className = "aviso " + (ok ? "ok" : "err"); el.hidden = !texto; }
 function limparForm() {
@@ -503,14 +510,14 @@ async function carregarContas() {
   const d = await api("/api/usuarios");
   $("#ctLista").innerHTML = d.usuarios.map((u, i) => `<tr><td>${esc(u.nome)}</td><td style="font-family:var(--f-mono);font-size:.8rem">${esc(u.login)}</td>
     <td><span class="pill ${u.status === "ativo" ? "on" : "off"}">${{ ativo: "Active", pendente: "Waiting", bloqueado: "Blocked" }[u.status]}</span></td>
-    <td>${[u.senha && "Password", u.login.includes("@") && "Google"].filter(Boolean).join(", ")}</td><td>${u.admin ? "Admin" : "Scanner"}</td>
-    <td style="white-space:nowrap">${u.status === "ativo" ? `<button class="b" type="button" data-st="bloqueado" data-i="${i}">Block</button>` : `<button class="b p" type="button" data-st="ativo" data-i="${i}">${u.status === "pendente" ? "Approve" : "Unblock"}</button>`}
-    <button class="b" type="button" data-e="${i}">Edit</button> <button class="b" type="button" data-r="${i}">Remove</button></td></tr>`).join("");
+    <td>${[u.senha && "Password", u.login.includes("@") && "Google"].filter(Boolean).join(", ")}</td><td>${u.dono ? "Owner" : u.admin ? "Admin" : "Scanner"}</td>
+    <td style="white-space:nowrap">${u.dono ? "" : u.status === "ativo" ? `<button class="b" type="button" data-st="bloqueado" data-i="${i}">Block</button>` : `<button class="b p" type="button" data-st="ativo" data-i="${i}">${u.status === "pendente" ? "Approve" : "Unblock"}</button>`}
+    ${u.dono ? "" : `<button class="b" type="button" data-e="${i}">Edit</button> <button class="b" type="button" data-r="${i}">Remove</button>`}</td></tr>`).join("");
   $("#ctLista").querySelectorAll("[data-st]").forEach(b => b.onclick = async () => {
     const u = d.usuarios[b.dataset.i], ativo = b.dataset.st === "ativo"; b.disabled = true;
     const r = await api("/api/usuarios/status", { login: u.login, status: b.dataset.st });
     aviso($("#ctMsg"), r.ok ? `${u.nome} ${ativo ? "can now sign in." : "is blocked and was signed out."}` : r.mensagem, r.ok);
-    carregarContas();
+    carregarContas(); quemSou();
   });
   $("#ctLista").querySelectorAll("[data-e]").forEach(b => b.onclick = () => {
     const u = d.usuarios[b.dataset.e];
