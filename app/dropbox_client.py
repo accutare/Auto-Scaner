@@ -5,7 +5,8 @@ from dataclasses import dataclass
 from datetime import timezone
 
 import dropbox
-from dropbox.exceptions import ApiError
+import requests
+from dropbox.exceptions import ApiError, InternalServerError
 from dropbox.files import FileMetadata, FolderMetadata, WriteMode
 
 log = logging.getLogger("docflow.dropbox")
@@ -117,20 +118,44 @@ class DropboxClient:
         return itens
 
     def listar_pastas_recursivo(self, pasta: str) -> list[str]:
-        """Caminhos (path_display) de todas as subpastas, em qualquer profundidade. Só leitura."""
+        """Caminhos (path_display) de todas as subpastas, em qualquer profundidade. Só leitura.
+        Se o Dropbox não der conta da pasta inteira de uma vez, lê subpasta por subpasta."""
+        try:
+            return self._pastas_de_uma_vez(pasta)
+        except (requests.exceptions.RequestException, InternalServerError) as e:
+            log.warning("%s é grande demais para ler de uma vez (%s); lendo por partes", pasta, type(e).__name__)
+        caminhos: list[str] = []
+        for nome in self._insistir(self.listar_pastas, pasta):
+            sub = f"{pasta}/{nome}"
+            caminhos += [sub] + self.listar_pastas_recursivo(sub)
+        return caminhos
+
+    def _pastas_de_uma_vez(self, pasta: str) -> list[str]:
         caminhos: list[str] = []
         try:
-            res = self.dbx.files_list_folder(pasta, recursive=True)
+            res = self._insistir(self.dbx.files_list_folder, pasta, recursive=True)
         except ApiError as e:
             if e.error.is_path() and e.error.get_path().is_not_found():
                 return []
             raise
         while True:
-            caminhos += [e.path_display for e in res.entries if isinstance(e, FolderMetadata)]
+            caminhos += [e.path_display for e in res.entries
+                         if isinstance(e, FolderMetadata) and e.path_display.lower() != pasta.lower()]
             if not res.has_more:
                 break
-            res = self.dbx.files_list_folder_continue(res.cursor)
+            res = self._insistir(self.dbx.files_list_folder_continue, res.cursor)
         return caminhos
+
+    @staticmethod
+    def _insistir(chamada, *args, tentativas: int = 3, espera: float = 5, **kw):
+        """Repete uma LEITURA quando a conexão cai ou o Dropbox demora demais."""
+        for n in range(1, tentativas + 1):
+            try:
+                return chamada(*args, **kw)
+            except (requests.exceptions.RequestException, InternalServerError):
+                if n == tentativas:
+                    raise
+                time.sleep(espera * n)
 
     def existe(self, caminho: str) -> bool:
         try:

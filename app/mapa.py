@@ -85,8 +85,12 @@ def main():
     log.info("Lendo as pastas de %s (até %d níveis, ignorando %s)...", raiz, prof, ignorar)
     linhas = montar(dbx, raiz, prof, ignorar)
     os.makedirs(cfg.dados_dir, exist_ok=True)
-    with open(os.path.join(cfg.dados_dir, "mapa.json"), "w", encoding="utf-8") as f:
+    if not linhas:
+        raise SystemExit("Nenhuma pasta encontrada: mantendo o mapa anterior")
+    arq = os.path.join(cfg.dados_dir, "mapa.json")
+    with open(arq + ".novo", "w", encoding="utf-8") as f:
         json.dump({"raiz": raiz, "gerado_em": datetime.now().isoformat(), "pastas": linhas}, f, ensure_ascii=False)
+    os.replace(arq + ".novo", arq)      # o app nunca lê um mapa pela metade
     dbx.enviar("/Docflow/Mapa de pastas.xlsx", planilha(linhas, raiz))
     log.info("Mapa pronto: %d pastas. Enviado para Docflow/Mapa de pastas.xlsx", len(linhas))
 

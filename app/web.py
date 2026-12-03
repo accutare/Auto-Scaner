@@ -12,6 +12,8 @@ import json
 import logging
 import os
 import secrets
+import subprocess
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -87,6 +89,14 @@ def _endereco(request: Request) -> str:
     return f"https://{dominio}" if dominio else str(request.base_url).rstrip("/")
 
 
+def _endereco_novo(request: Request) -> RedirectResponse | None:
+    """The old sslip.io link keeps working: it leads to the app's own address."""
+    novo = _endereco(request)
+    if request.headers.get("host", "").endswith(".sslip.io") and not novo.endswith(".sslip.io"):
+        return RedirectResponse(novo + request.url.path, 302)
+    return None
+
+
 def usuario(request: Request) -> dict:
     login = sessoes.ler(request.cookies.get(COOKIE))
     u = contas.ativo(login)
@@ -138,6 +148,8 @@ def _html(nome: str) -> HTMLResponse:
 
 @app.get("/login", response_class=HTMLResponse)
 def pagina_login(request: Request):
+    if novo := _endereco_novo(request):
+        return novo
     if contas.ativo(sessoes.ler(request.cookies.get(COOKIE))):
         return RedirectResponse("/", 303)
     return _html("login.html")
@@ -410,9 +422,29 @@ def indice() -> list[tuple[str, int, list[str]]]:
         return itens
 
 
+def _cuidar_do_mapa() -> None:
+    """Rebuilds the folder map whenever it is missing or more than 26 hours old (the nightly run failed)."""
+    arq = os.path.join(cfg.dados_dir, "mapa.json")
+    while True:
+        try:
+            if not os.path.exists(arq) or time.time() - os.path.getmtime(arq) > 26 * 3600:
+                log.info("The folder map is old; rebuilding it")
+                with open(os.path.join(cfg.dados_dir, "mapa.log"), "a", encoding="utf-8") as saida:
+                    subprocess.run([sys.executable, "-m", "app.mapa"], stdout=saida, stderr=saida, check=False)
+        except Exception:  # noqa: BLE001
+            log.exception("Could not rebuild the folder map")
+        time.sleep(3600)
+
+
+if os.environ.get("MAPA_AUTOMATICO", "sim") != "nao":
+    threading.Thread(target=_cuidar_do_mapa, daemon=True).start()
+
+
 # ---------------------------------------------------------------- pages and data
 @app.get("/", response_class=HTMLResponse)
 def pagina(request: Request):
+    if novo := _endereco_novo(request):
+        return novo
     if not contas.ativo(sessoes.ler(request.cookies.get(COOKIE))):
         return RedirectResponse("/login", 303)
     return _html("web.html")
@@ -452,6 +484,12 @@ def pastas(caminho: str = ""):
     if c.lower() == RAIZ_MAPA.lower():
         nomes = [n for n in nomes if n.lower() not in IGNORAR_MAPA]
     return {"caminho": c, "trilha": _rotulo(c), "pastas": [{"nome": n, "caminho": f"{c}/{n}"} for n in nomes]}
+
+
+@app.get("/api/recentes", dependencies=[Depends(usuario)])
+def recentes():
+    """Folders used lately, so a new browser or a new address starts with them."""
+    return [{"caminho": c, "trilha": _rotulo(c)} for c in registro.pastas_recentes() if _raiz_de(c)]
 
 
 @app.get("/api/buscar", dependencies=[Depends(usuario)])

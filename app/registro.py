@@ -102,6 +102,13 @@ class Registro:
             )
             return cur.lastrowid
 
+    def pastas_recentes(self, quantas: int = 6) -> list[str]:
+        """Últimas pastas para onde o app moveu scans, da mais nova para a mais antiga."""
+        with self._conn() as c:
+            linhas = c.execute("SELECT caminho_final FROM documentos WHERE motivo LIKE 'app%' AND caminho_final "
+                               "IS NOT NULL ORDER BY id DESC LIMIT 2000").fetchall()
+        return list(dict.fromkeys(l[0].rsplit("/", 1)[0] for l in linhas))[:quantas]
+
     def pendentes_de_envio(self) -> list[sqlite3.Row]:
         """Documentos OK que ainda não foram enviados ao aplicativo (etapa futura)."""
         with self._conn() as c:

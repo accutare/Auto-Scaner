@@ -344,6 +344,12 @@ function lembrar(caminho, trilha) {
   } catch (e) {}
 }
 function recentes() { try { return JSON.parse(localStorage.getItem("docflow.recentes") || "[]"); } catch (e) { return []; } }
+async function semearRecentes() {   // first visit on this browser or address: bring the folders used lately
+  try {
+    if (localStorage.getItem("docflow.recentes") === null) gravarRecentes(await api("/api/recentes"));
+  } catch (e) {}
+}
+semearRecentes();
 function gravarRecentes(r) { try { localStorage.setItem("docflow.recentes", JSON.stringify(r)); } catch (e) {} }
 function mostrarRecentes() {
   const rec = recentes();
