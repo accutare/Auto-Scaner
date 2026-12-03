@@ -710,6 +710,19 @@ class TestLogin(unittest.TestCase):
         self.assertTrue(c.ativo("scanner")["admin"])
         c.mudar_status("maria@x.com", "bloqueado")
         self.assertEqual(c.google("maria@x.com"), "bloqueado")
+        # the owner becomes admin only when Google confirms the e-mail, and nobody else can change that
+        import hashlib
+        c = Contas(d, hashlib.sha256(b"dona@x.com").hexdigest())
+        c.cadastrar("dona@x.com", "Impostor", "senha1234")
+        self.assertIsNone(c.ativo("dona@x.com"))
+        self.assertEqual(c.google("Dona@X.com", "Dona"), "ativo")
+        self.assertTrue(c.ativo("dona@x.com")["admin"])
+        self.assertIsNone(c.entrar("dona@x.com", "senha1234"))
+        for acao in (lambda: c.remover("dona@x.com"), lambda: c.mudar_status("dona@x.com", "bloqueado"),
+                     lambda: c.salvar("dona@x.com", senha="invadi123", quem="scanner")):
+            with self.assertRaises(ValueError):
+                acao()
+        self.assertTrue(c.ativo("dona@x.com")["dono"])
         s = Sessoes(d)
         tok, tok2 = s.criar("scanner"), s.criar("scanner")
         self.assertEqual(s.ler(tok), "scanner")
