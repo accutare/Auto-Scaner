@@ -90,28 +90,36 @@ form { border-top: 1px solid var(--line); padding: 10px; display: grid; gap: 6px
 /* folder chooser */
 #picker { position: fixed; inset: 0; background: rgba(10, 16, 24, .45); z-index: 20; display: grid; place-items: center;
   padding: max(16px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px)); }
-.pk { background: var(--panel); border-radius: 12px; border: 1px solid var(--line); width: min(720px, 100%); height: min(680px, 100%); display: flex; flex-direction: column; min-height: 0; }
+.pk { background: var(--panel); border-radius: 12px; border: 1px solid var(--line); width: min(760px, 100%); height: min(720px, 100%); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.pk > * { flex: none; }
 .pk-head { padding: 12px 14px; border-bottom: 1px solid var(--line); display: flex; gap: 10px; align-items: flex-start; }
 .pk-head h3 { margin: 0; font-size: 1rem; }
-.pk-head small { display: block; font: .78rem var(--f-mono); color: var(--muted); overflow-wrap: anywhere; }
+.pk-head > div { min-width: 0; }
+.pk-head small { display: block; font: .78rem var(--f-mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .pk-head .b { margin-left: auto; }
 .pk-busca { padding: 10px 14px 0; display: grid; gap: 8px; }
 #busca { width: 100%; font: .95rem var(--f-body); padding: 9px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
 #busca:focus { outline: 2px solid var(--accent); }
-.recentes { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; font-size: .78rem; color: var(--muted); }
-.recentes button { font: .76rem var(--f-mono); border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 6px; padding: 3px 8px; cursor: pointer; max-width: 100%; overflow-wrap: anywhere; text-align: left; }
+.recentes { display: flex; gap: 6px; flex-wrap: nowrap; align-items: center; font-size: .78rem; color: var(--muted); overflow-x: auto; padding-bottom: 2px; }
+.rec { display: inline-flex; align-items: center; flex: none; border: 1px solid var(--line); background: var(--bg); border-radius: 6px; max-width: 260px; }
+.rec button { font: .76rem var(--f-mono); border: 0; background: none; color: var(--ink); padding: 3px 6px 3px 8px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.rec button.x { color: var(--muted); padding: 3px 7px; border-left: 1px solid var(--line); flex: none; }
+.rec button.x:hover { color: var(--err); }
+.recentes .limpar { flex: none; border: 0; background: none; color: var(--accent); font: .76rem var(--f-body); cursor: pointer; padding: 3px 4px; }
 #trilha { padding: 8px 14px; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; font-size: .82rem; border-bottom: 1px solid var(--line); }
 #trilha button { background: none; border: 0; color: var(--accent); cursor: pointer; font: inherit; padding: 2px 4px; border-radius: 4px; }
 #trilha button:hover { background: var(--accent-soft); }
 #trilha i { font-style: normal; color: var(--muted); }
-#pastas { flex: 1; overflow-y: auto; padding: 8px; display: grid; gap: 2px; align-content: start; min-height: 0; }
+#pk #pastas, .pk #pastas { flex: 1 1 auto; overflow-y: auto; padding: 8px; display: grid; gap: 2px; align-content: start; min-height: 160px; }
 .pasta { display: flex; gap: 10px; align-items: center; width: 100%; text-align: left; background: none; border: 1px solid transparent; border-radius: 7px; padding: 8px 10px; color: var(--ink); font: .9rem var(--f-body); cursor: pointer; }
 .pasta:hover, .pasta:focus-visible { background: var(--accent-soft); border-color: var(--accent); outline: none; }
 .pasta::before { content: ""; width: 18px; height: 14px; flex: none; border-radius: 2px 4px 3px 3px; background: var(--accent); opacity: .75; }
 .pasta span { min-width: 0; }
 .pasta small { color: var(--muted); font-size: .75rem; display: block; overflow-wrap: anywhere; }
 .pk-pe { border-top: 1px solid var(--line); padding: 10px 14px; display: grid; gap: 8px; }
-.pk-pe .destino { font: .82rem var(--f-mono); overflow-wrap: anywhere; }
+.pk-pe .destino { font: .82rem var(--f-mono); overflow-wrap: anywhere; max-height: 3.6em; overflow-y: auto; }
+#trilha { max-height: 4.4em; overflow-y: auto; }
+details summary { cursor: pointer; color: var(--accent); font-size: .82rem; margin-top: 4px; }
 </style>
 </head><body>
 <div class="app">
@@ -262,25 +270,52 @@ function lembrar(caminho, trilha) {
   } catch (e) {}
 }
 function recentes() { try { return JSON.parse(localStorage.getItem("docflow.recentes") || "[]"); } catch (e) { return []; } }
+function gravarRecentes(r) { try { localStorage.setItem("docflow.recentes", JSON.stringify(r)); } catch (e) {} }
+function mostrarRecentes() {
+  const rec = recentes();
+  $("#recentes").hidden = !rec.length;
+  $("#recentes").innerHTML = rec.length ? `<span>Recent:</span>` + rec.map((x, i) => `<span class="rec" title="${esc(x.trilha.join(" › "))}"><button type="button" data-i="${i}">${esc(x.trilha.slice(-2).join(" › "))}</button><button type="button" class="x" data-x="${i}" aria-label="Remove from recent">×</button></span>`).join("")
+    + `<button type="button" class="limpar" id="recLimpar">Clear</button>` : "";
+  $("#recentes").querySelectorAll("[data-i]").forEach(b => b.onclick = () => navegar(rec[b.dataset.i].caminho));
+  $("#recentes").querySelectorAll("[data-x]").forEach(b => b.onclick = () => { rec.splice(b.dataset.x, 1); gravarRecentes(rec); mostrarRecentes(); });
+  if (rec.length) $("#recLimpar").onclick = () => { gravarRecentes([]); mostrarRecentes(); };
+}
+function listaNomes(nomes) {
+  const ul = `<ul>${nomes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>`;
+  return nomes.length <= 5 ? ul : `<details><summary>Show the ${nomes.length} files</summary>${ul}</details>`;
+}
 
+const LOTE = 25;
 async function mover(arquivos, destino, origem) {
-  try {
-    const m = await api("/api/mover", { arquivos, destino, origem });
-    if (m.movidos && m.movidos.length) {
-      lembrar(destino, m.trilha);
-      msg(`Moved ${plural(m.movidos.length, "scan", "scans")} to:${trilhaHtml(m.trilha)}<ul>${m.movidos.map(x => `<li>${esc(x.nome)}</li>`).join("")}</ul>`, "bot ok");
+  const movidos = [], falhas = []; let trilha = null, erro = "";
+  const prog = arquivos.length > LOTE ? msg(`Moving 0 of ${arquivos.length}…`) : null;
+  for (let i = 0; i < arquivos.length; i += LOTE) {
+    const lote = arquivos.slice(i, i + LOTE), ultimo = i + LOTE >= arquivos.length;
+    try {
+      const m = await api("/api/mover", { arquivos: lote, destino, origem, controle: ultimo });
+      if (m.trilha) trilha = m.trilha;
+      movidos.push(...(m.movidos || [])); falhas.push(...(m.falhas || []));
+      if (!m.ok && m.mensagem && !(m.falhas || []).length) { erro = m.mensagem; break; }
+    } catch (e) {
+      lote.forEach(c => falhas.push({ nome: nomeDe(c), motivo: "the server did not answer; it is still in Scans" }));
     }
-    if (m.falhas && m.falhas.length) msg(`Not moved:<ul>${m.falhas.map(x => `<li>${esc(x.nome)}: ${esc(x.motivo)}</li>`).join("")}</ul>`, "bot err");
-    if (!m.ok && m.mensagem) msg(esc(m.mensagem), "bot err");
-    arquivos.forEach(c => sel.delete(c));
-    return m.ok;
-  } catch (e) { msg("I couldn't move them. Nothing was changed. Please try again.", "bot err"); return false; }
-  finally { fila(); }
+    if (prog) prog.firstChild.textContent = `Moving ${Math.min(i + LOTE, arquivos.length)} of ${arquivos.length}…`;
+  }
+  if (prog) prog.remove();
+  if (movidos.length) {
+    lembrar(destino, trilha);
+    msg(`Moved ${plural(movidos.length, "scan", "scans")} to:${trilhaHtml(trilha)}${listaNomes(movidos.map(x => x.nome))}`, "bot ok");
+  }
+  if (falhas.length) msg(`${plural(falhas.length, "scan was", "scans were")} not moved:${listaNomes(falhas.map(x => `${x.nome}: ${x.motivo}`))}`, "bot err");
+  if (erro) msg(esc(erro), "bot err");
+  movidos.forEach(x => arquivos.filter(c => c.endsWith("/" + x.nome)).forEach(c => sel.delete(c)));
+  fila();
+  return movidos.length > 0 && !falhas.length && !erro;
 }
 
 // ---------- typed commands ----------
 function confirmarCmd(arquivos, destino, trilha, texto) {
-  const d = msg(`Move ${plural(arquivos.length, "scan", "scans")} to:${trilhaHtml(trilha)}<ul>${arquivos.map(a => `<li>${esc(a.nome)}</li>`).join("")}</ul>
+  const d = msg(`Move ${plural(arquivos.length, "scan", "scans")} to:${trilhaHtml(trilha)}${listaNomes(arquivos.map(a => a.nome))}
     <div class="acts"><button class="b p" data-a="ok">Move</button><button class="b" data-a="no">Cancel</button></div>`);
   d.querySelector('[data-a="ok"]').onclick = async () => {
     d.querySelectorAll("button").forEach(b => b.disabled = true);
@@ -322,11 +357,11 @@ async function abrirMapa(arquivos) {
   if (!arquivos.length) return;
   pk = { arquivos, caminho: "", trilha: [] };
   $("#pkTitulo").textContent = arquivos.length === 1 ? "Choose a folder for this scan" : `Choose a folder for ${arquivos.length} scans`;
-  $("#pkArquivos").textContent = arquivos.map(nomeDe).join(" · ");
+  const nomes = arquivos.map(nomeDe);
+  $("#pkArquivos").textContent = nomes.length > 2 ? `${nomes.slice(0, 2).join(" · ")} and ${nomes.length - 2} more` : nomes.join(" · ");
+  $("#pkArquivos").title = nomes.join("\n");
   $("#busca").value = "";
-  const rec = recentes();
-  $("#recentes").innerHTML = rec.length ? `Recent:` + rec.map((x, i) => `<button type="button" data-i="${i}">${esc(x.trilha.slice(1).join(" › ") || x.trilha.join(" › "))}</button>`).join("") : "";
-  $("#recentes").querySelectorAll("button").forEach(b => b.onclick = () => navegar(rec[b.dataset.i].caminho));
+  mostrarRecentes();
   $("#picker").hidden = false; await navegar("");
   $("#busca").focus();
 }
@@ -351,7 +386,7 @@ async function navegar(caminho) {
     $("#trilha").innerHTML = `<button data-c="">All folders</button>` + r.trilha.map((p, i) => `<i>›</i><button data-c="${esc(subidas[i])}">${esc(p)}</button>`).join("");
     $("#trilha").querySelectorAll("button").forEach(b => b.onclick = () => navegar(b.dataset.c));
     $("#pastas").innerHTML = r.pastas.length ? r.pastas.map((p, i) => `<button class="pasta" data-i="${i}">${esc(p.nome)}</button>`).join("")
-      : `<div class="empty">No folders inside. You can move here.</div>`;
+      : `<div class="empty">${r.trilha.length > 1 ? "No folders inside. You can move here." : "This folder is empty."}</div>`;
     $("#pastas").querySelectorAll(".pasta").forEach(b => b.onclick = () => navegar(r.pastas[b.dataset.i].caminho));
   } catch (e) { $("#pastas").innerHTML = `<div class="empty">I couldn't open this folder. Please try again.</div>`; }
   mostrarDestino();

@@ -230,6 +230,7 @@ class Envio(BaseModel):
     arquivos: list[str]
     destino: str
     origem: str = ""          # how the folder was chosen (command text or "folder map"), for the log
+    controle: bool = True     # update Controle.xlsx now (the app sends big moves in batches; only the last one updates it)
 
 
 @app.post("/api/mover", dependencies=[Depends(autenticar)])
@@ -266,7 +267,7 @@ def mover(e: Envio):
         )
         movidos.append({"nome": arq.nome, "final": final})
         log.info("Moved by the app: %s -> %s", arq.caminho, final)
-    if movidos:
+    if e.controle:
         try:
             dbx.enviar(f"{cfg.pasta_controle}/Controle.xlsx", registro.exportar_excel())
         except Exception:  # noqa: BLE001
