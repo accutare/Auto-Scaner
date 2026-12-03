@@ -683,31 +683,41 @@ class TestLogin(unittest.TestCase):
         d = tempfile.mkdtemp()
         c = Contas(d)
         self.assertTrue(c.vazio())
-        c.salvar("Scanner", "Scanner", "senha-antiga-123", admin=True)
-        self.assertEqual(c.entrar("scanner", "senha-antiga-123"), "scanner")
+        c.salvar("Scanner", "Scanner", "senha-antiga", admin=True, conferir_senha=False)
+        self.assertEqual(c.entrar("scanner", "senha-antiga"), "scanner")
         self.assertIsNone(c.entrar("scanner", "errada"))
-        self.assertNotIn("senha-antiga-123", open(os.path.join(d, "usuarios.json")).read())
-        with self.assertRaises(ValueError):
-            c.salvar("maria", "Maria", "curta")                  # short password
-        with self.assertRaises(ValueError):
-            c.salvar("maria", "Maria", None, google=True)        # Google needs an e-mail login
-        with self.assertRaises(ValueError):
-            c.salvar("ninguem@x.com", "N", None, google=False)   # no way to sign in
-        c.salvar("Maria@Office.co.uk", "Maria", None, google=True)
-        self.assertEqual(c.google("maria@office.co.uk"), "maria@office.co.uk")
-        self.assertIsNone(c.google("outra@gmail.com"))
-        self.assertIsNone(c.entrar("maria@office.co.uk", ""))     # Google-only: no password sign-in
-        with self.assertRaises(ValueError):
-            c.remover("scanner")                                 # last admin stays
-        c.salvar("maria@office.co.uk", "Maria", None, google=True, admin=True)
-        c.remover("scanner")
-        self.assertIsNone(c.get("scanner"))
+        self.assertNotIn("senha-antiga", open(os.path.join(d, "usuarios.json")).read())
+        for ruim in ("curta1", "somenteletras", "1234567890"):
+            with self.assertRaises(ValueError):
+                c.cadastrar("maria@x.com", "Maria", ruim)
+        # a request never gets in, nor changes an existing account, until an admin approves it
+        c.cadastrar("Maria@X.com", "Maria", "senha1234")
+        self.assertEqual(c.status(c.get("maria@x.com")), "pendente")
+        self.assertIsNone(c.ativo("maria@x.com"))
+        c.cadastrar("maria@x.com", "Outra", "outra1234")
+        self.assertIsNone(c.entrar("maria@x.com", "outra1234"))
+        # Google confirms the real owner: a password typed by someone else is dropped
+        self.assertEqual(c.google("maria@x.com"), "pendente")
+        self.assertIsNone(c.entrar("maria@x.com", "senha1234"))
+        c.mudar_status("maria@x.com", "ativo")
+        self.assertEqual(c.google("maria@x.com"), "ativo")
+        self.assertFalse(c.ativo("maria@x.com")["admin"])
+        self.assertEqual(c.google("estranho@gmail.com", "E"), "pendente")
+        for acao in (lambda: c.remover("scanner"), lambda: c.mudar_status("scanner", "bloqueado"),
+                     lambda: c.salvar("scanner", admin=False), lambda: c.salvar("semarroba", "X")):
+            with self.assertRaises(ValueError):
+                acao()
+        self.assertTrue(c.ativo("scanner")["admin"])
+        c.mudar_status("maria@x.com", "bloqueado")
+        self.assertEqual(c.google("maria@x.com"), "bloqueado")
         s = Sessoes(d)
-        tok = s.criar("maria@office.co.uk")
-        self.assertEqual(s.ler(tok), "maria@office.co.uk")
-        self.assertIsNone(s.ler(tok[:-2] + "xx"))
-        self.assertIsNone(s.ler(s.criar("x", horas=-1)))
-        self.assertIsNone(s.ler("lixo"))
+        tok, tok2 = s.criar("scanner"), s.criar("scanner")
+        self.assertEqual(s.ler(tok), "scanner")
+        self.assertNotIn(tok, open(os.path.join(d, "sessoes.json")).read())
+        s.sair(tok)
+        self.assertIsNone(s.ler(tok)); self.assertEqual(s.ler(tok2), "scanner")
+        s.derrubar("scanner")
+        self.assertIsNone(s.ler(tok2)); self.assertIsNone(s.ler("lixo")); self.assertIsNone(s.ler(s.criar("x", horas=-1)))
         t = Tentativas(limite=2)
         t.errou("1"); self.assertFalse(t.bloqueado("1")); t.errou("1"); self.assertTrue(t.bloqueado("1"))
         g = Google(d)
