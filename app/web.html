@@ -37,7 +37,7 @@ header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .quem { margin-left: auto; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: .85rem; color: var(--muted); }
 .quem b { color: var(--ink); font-weight: 500; }
 /* people & sign-in screen (admin) */
-#contas { position: fixed; inset: 0; background: rgba(10, 16, 24, .45); z-index: 20; display: grid; place-items: center;
+#contas, #minhaSenha { position: fixed; inset: 0; background: rgba(10, 16, 24, .45); z-index: 20; display: grid; place-items: center;
   padding: max(16px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px)); }
 .ct { background: var(--panel); border-radius: 12px; border: 1px solid var(--line); width: min(760px, 100%); max-height: 100%; overflow-y: auto; display: grid; gap: 0; }
 .ct section { padding: 14px 16px; border-bottom: 1px solid var(--line); display: grid; gap: 10px; }
@@ -149,7 +149,7 @@ details summary { cursor: pointer; color: var(--accent); font-size: .82rem; marg
   <header>
     <div class="logo">Docflow <span>· Scanner</span></div>
     <span class="pill on" id="status">Connected</span>
-    <div class="quem"><span>Signed in as <b id="eu">…</b></span><button class="b" type="button" id="btnContas" hidden>Users</button><button class="b" type="button" id="btnSair">Sign out</button></div>
+    <div class="quem"><span>Signed in as <b id="eu">…</b></span><button class="b" type="button" id="btnContas" hidden>Users</button><button class="b" type="button" id="btnSenha">Password</button><button class="b" type="button" id="btnSair">Sign out</button></div>
   </header>
   <div class="main">
     <section class="panel" aria-labelledby="qh">
@@ -176,18 +176,29 @@ details summary { cursor: pointer; color: var(--accent); font-size: .82rem; marg
   </div>
 </div>
 
+<div id="minhaSenha" hidden role="dialog" aria-modal="true" aria-labelledby="msTitulo">
+  <div class="ct" style="width:min(400px,100%)"><section>
+    <h3 id="msTitulo">Change my password</h3>
+    <form id="msForm" style="display:grid;gap:10px;border:0;padding:0">
+      <label for="msAtual" id="msAtualBloco">Current password<input type="password" id="msAtual" autocomplete="current-password"></label>
+      <label for="msNova">New password (8+ characters, with a letter and a number)<input type="password" id="msNova" autocomplete="new-password" required></label>
+      <div class="acts"><button class="b p" type="submit">Save</button><button class="b" type="button" id="msFechar">Close</button></div>
+    </form>
+    <div id="msMsg" class="aviso" hidden></div>
+  </section></div>
+</div>
+
 <div id="contas" hidden role="dialog" aria-modal="true" aria-labelledby="ctTitulo">
   <div class="ct">
-    <section style="grid-template-columns: 1fr auto; align-items: start;"><div><h3 id="ctTitulo">Users and sign-in</h3><p>Who can open this app. Only admins see this screen.</p></div><button class="b" type="button" id="ctFechar">Close</button></section>
-    <section><div class="tab"><table><thead><tr><th>Name</th><th>Login</th><th>Password</th><th>Google</th><th>Admin</th><th></th></tr></thead><tbody id="ctLista"></tbody></table></div></section>
+    <section style="grid-template-columns: 1fr auto; align-items: start;"><div><h3 id="ctTitulo">Users and sign-in</h3><p>Only people approved here can open the app. Only admins see this screen.</p></div><button class="b" type="button" id="ctFechar">Close</button></section>
+    <section><div class="tab"><table><thead><tr><th>Name</th><th>Login</th><th>Status</th><th>Signs in with</th><th>Role</th><th></th></tr></thead><tbody id="ctLista"></tbody></table></div></section>
     <section>
       <h4 id="ctFormTit">Add a person</h4>
       <form id="ctForm" class="grade" autocomplete="off">
         <label for="cNome">Name<input type="text" id="cNome" placeholder="Maria Silva"></label>
         <label for="cLogin">Username or e-mail<input type="text" id="cLogin" placeholder="maria@company.co.uk" required autocapitalize="none"></label>
-        <label for="cSenha">Password <span style="font-weight:400;color:var(--muted)" id="cSenhaDica">(8+ characters, optional if Google)</span><input type="password" id="cSenha" autocomplete="new-password"></label>
+        <label for="cSenha">Password <span style="font-weight:400;color:var(--muted)" id="cSenhaDica">(optional if they use Google)</span><input type="password" id="cSenha" autocomplete="new-password"></label>
         <div style="display:grid;gap:6px;align-content:end">
-          <label class="chk"><input type="checkbox" id="cGoogle"> May sign in with Google (login must be their Google e-mail)</label>
           <label class="chk"><input type="checkbox" id="cAdmin"> Admin (can manage users)</label>
         </div>
         <div class="acts" style="grid-column:1/-1"><button class="b p" type="submit" id="cSalvar">Add person</button><button class="b" type="button" id="cLimpar">Clear</button></div>
@@ -486,17 +497,25 @@ $("#btnSair").onclick = async () => { try { await api("/api/sair", {}); } catch 
 function aviso(el, texto, ok) { el.textContent = texto; el.className = "aviso " + (ok ? "ok" : "err"); el.hidden = !texto; }
 function limparForm() {
   $("#ctForm").reset(); $("#cLogin").readOnly = false; $("#ctFormTit").textContent = "Add a person";
-  $("#cSalvar").textContent = "Add person"; $("#cSenhaDica").textContent = "(8+ characters, optional if Google)";
+  $("#cSalvar").textContent = "Add person"; $("#cSenhaDica").textContent = "(optional if they use Google)";
 }
 async function carregarContas() {
   const d = await api("/api/usuarios");
   $("#ctLista").innerHTML = d.usuarios.map((u, i) => `<tr><td>${esc(u.nome)}</td><td style="font-family:var(--f-mono);font-size:.8rem">${esc(u.login)}</td>
-    <td>${u.senha ? "Yes" : "—"}</td><td>${u.google ? "Yes" : "—"}</td><td>${u.admin ? "Yes" : "—"}</td>
-    <td style="white-space:nowrap"><button class="b" type="button" data-e="${i}">Edit</button> <button class="b" type="button" data-r="${i}">Remove</button></td></tr>`).join("");
+    <td><span class="pill ${u.status === "ativo" ? "on" : "off"}">${{ ativo: "Active", pendente: "Waiting", bloqueado: "Blocked" }[u.status]}</span></td>
+    <td>${[u.senha && "Password", u.login.includes("@") && "Google"].filter(Boolean).join(", ")}</td><td>${u.admin ? "Admin" : "Scanner"}</td>
+    <td style="white-space:nowrap">${u.status === "ativo" ? `<button class="b" type="button" data-st="bloqueado" data-i="${i}">Block</button>` : `<button class="b p" type="button" data-st="ativo" data-i="${i}">${u.status === "pendente" ? "Approve" : "Unblock"}</button>`}
+    <button class="b" type="button" data-e="${i}">Edit</button> <button class="b" type="button" data-r="${i}">Remove</button></td></tr>`).join("");
+  $("#ctLista").querySelectorAll("[data-st]").forEach(b => b.onclick = async () => {
+    const u = d.usuarios[b.dataset.i], ativo = b.dataset.st === "ativo"; b.disabled = true;
+    const r = await api("/api/usuarios/status", { login: u.login, status: b.dataset.st });
+    aviso($("#ctMsg"), r.ok ? `${u.nome} ${ativo ? "can now sign in." : "is blocked and was signed out."}` : r.mensagem, r.ok);
+    carregarContas();
+  });
   $("#ctLista").querySelectorAll("[data-e]").forEach(b => b.onclick = () => {
     const u = d.usuarios[b.dataset.e];
     $("#cNome").value = u.nome; $("#cLogin").value = u.login; $("#cLogin").readOnly = true; $("#cSenha").value = "";
-    $("#cGoogle").checked = u.google; $("#cAdmin").checked = u.admin;
+    $("#cAdmin").checked = u.admin;
     $("#ctFormTit").textContent = "Edit " + u.nome; $("#cSalvar").textContent = "Save changes";
     $("#cSenhaDica").textContent = "(leave empty to keep the current one)"; $("#cNome").focus();
   });
@@ -517,16 +536,26 @@ async function carregarContas() {
   const g = await api("/api/google");
   $("#gOrigem").textContent = g.origem; $("#gRetorno").textContent = g.retorno;
 }
+$("#btnSenha").onclick = () => { $("#msForm").reset(); aviso($("#msMsg"), ""); $("#msAtualBloco").hidden = !(eu && eu.tem_senha); $("#minhaSenha").hidden = false; $("#msNova").focus(); };
+$("#msFechar").onclick = () => { $("#minhaSenha").hidden = true; };
+$("#msForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  try {
+    const r = await api("/api/minha_senha", { atual: $("#msAtual").value, nova: $("#msNova").value });
+    aviso($("#msMsg"), r.ok ? "Password changed. Other devices were signed out." : r.mensagem, r.ok);
+    if (r.ok) { $("#msForm").reset(); eu.tem_senha = true; $("#msAtualBloco").hidden = false; }
+  } catch (x) { aviso($("#msMsg"), "I couldn't save. Try again.", false); }
+});
 $("#btnContas").onclick = async () => { limparForm(); aviso($("#ctMsg"), ""); aviso($("#gMsg"), ""); $("#contas").hidden = false; try { await carregarContas(); } catch (e) {} };
 $("#ctFechar").onclick = () => { $("#contas").hidden = true; };
 $("#contas").addEventListener("click", e => { if (e.target.id === "contas") $("#contas").hidden = true; });
 $("#cLimpar").onclick = limparForm;
 $("#ctForm").addEventListener("submit", async e => {
   e.preventDefault();
-  const dados = { nome: $("#cNome").value, login: $("#cLogin").value, senha: $("#cSenha").value, google: $("#cGoogle").checked, admin: $("#cAdmin").checked };
+  const dados = { nome: $("#cNome").value, login: $("#cLogin").value, senha: $("#cSenha").value, admin: $("#cAdmin").checked };
   try {
     const r = await api("/api/usuarios", dados);
-    aviso($("#ctMsg"), r.ok ? `Saved. ${dados.nome || dados.login} can sign in${dados.google ? " (also with Google)" : ""}.` : r.mensagem, r.ok);
+    aviso($("#ctMsg"), r.ok ? `Saved. ${dados.nome || dados.login} was saved.` : r.mensagem, r.ok);
     if (r.ok) { limparForm(); carregarContas(); }
   } catch (x) { aviso($("#ctMsg"), "I couldn't save. Try again.", false); }
 });
@@ -534,7 +563,7 @@ $("#gForm").addEventListener("submit", async e => {
   e.preventDefault();
   try {
     const r = await api("/api/google", { client_id: $("#gId").value, client_secret: $("#gSegredo").value });
-    aviso($("#gMsg"), r.ok ? (r.ligado ? "Google sign-in is on. The button now shows on the sign-in page." : "Saved. Add the client secret too to turn it on.") : r.mensagem, r.ok);
+    aviso($("#gMsg"), r.ok ? (r.ligado ? "Google sign-in is on." : "Saved. Add the client secret too to turn it on.") : r.mensagem, r.ok);
     $("#gSegredo").value = ""; carregarContas();
   } catch (x) { aviso($("#gMsg"), "I couldn't save. Try again.", false); }
 });

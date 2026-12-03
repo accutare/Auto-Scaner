@@ -3,7 +3,7 @@ or many, and sends them to a folder by choosing it on the folder map or by typin
 ("move 5715 5716 to AN1000 / AN1000BL / 11").
 
 Runs on the server (behind Caddy, with HTTPS) and talks straight to Dropbox. Sign-in page with username/e-mail and
-password, or "Sign in with Google" for e-mails the admin allowed (Users screen). The first account is "scanner" with
+password, or with Google; anyone may ask for access and an admin approves it (Users screen). The first account is "scanner" with
 the password generated on first use (kept in /data/app_senha.txt and sent to Dropbox "Docflow/Senha do app.txt").
 Rules: it only moves after the operator confirms, never creates folders, never deletes anything, and only
 moves into folders under the allowed roots.
@@ -15,13 +15,14 @@ import secrets
 import threading
 import time
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
 from . import config as cfgmod
-from .auth import Contas, Google, Sessoes, Tentativas
+from .auth import SESSAO_HORAS, Contas, Google, Sessoes, Tentativas
 from .comandos import escolher_scans, interpretar, normalizar, resolver
 from .dropbox_client import DropboxClient
 from .registro import Registro
@@ -69,12 +70,13 @@ def _senha() -> str:
 contas = Contas(cfg.dados_dir)
 sessoes = Sessoes(cfg.dados_dir)
 tentativas = Tentativas()
+pedidos = Tentativas(limite=5, janela=3600)      # access requests per address
 google = Google(cfg.dados_dir)
 COOKIE = "docflow_sessao"
 COOKIE_SEGURO = os.environ.get("COOKIE_SEGURO", "sim").lower() != "nao"
 if contas.vazio():
     # first start with the sign-in page: the old shared account becomes the first admin
-    contas.salvar(USUARIO, "Scanner", _senha(), google=False, admin=True, checar_tamanho=False)
+    contas.salvar(USUARIO, "Scanner", _senha(), admin=True, conferir_senha=False)
 
 
 def _endereco(request: Request) -> str:
@@ -85,10 +87,11 @@ def _endereco(request: Request) -> str:
 
 def usuario(request: Request) -> dict:
     login = sessoes.ler(request.cookies.get(COOKIE))
-    u = contas.get(login) if login else None
+    u = contas.ativo(login)
     if not u:
         raise HTTPException(401, "Please sign in again.")
-    return {"login": login, "nome": u.get("nome") or login, "admin": bool(u.get("admin"))}
+    return {"login": login, "nome": u.get("nome") or login, "admin": bool(u.get("admin")),
+            "tem_senha": bool(u.get("senha"))}
 
 
 def admin(u: dict = Depends(usuario)) -> dict:
@@ -98,12 +101,31 @@ def admin(u: dict = Depends(usuario)) -> dict:
 
 
 def _entrou(resp: Response, login: str) -> Response:
-    resp.set_cookie(COOKIE, sessoes.criar(login), max_age=12 * 3600, httponly=True, secure=COOKIE_SEGURO,
+    resp.set_cookie(COOKIE, sessoes.criar(login), max_age=SESSAO_HORAS * 3600, httponly=True, secure=COOKIE_SEGURO,
                     samesite="lax", path="/")
     return resp
 
 
+def _ip(request: Request) -> str:
+    # Caddy sets this header itself and drops whatever the visitor sent
+    return request.headers.get("x-forwarded-for", request.client.host if request.client else "?").split(",")[0].strip()
+
+
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.middleware("http")
+async def protecao(request: Request, seguir):
+    origem = request.headers.get("origin")
+    if request.method not in ("GET", "HEAD") and origem and urlsplit(origem).netloc != request.headers.get("host"):
+        return JSONResponse({"ok": False, "mensagem": "Request from another site refused."}, 403)
+    resp = await seguir(request)
+    resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Referrer-Policy"] = "same-origin"
+    resp.headers["Strict-Transport-Security"] = "max-age=31536000"
+    resp.headers.setdefault("Cache-Control", "private, no-store")
+    return resp
 
 
 def _html(nome: str) -> HTMLResponse:
@@ -114,7 +136,7 @@ def _html(nome: str) -> HTMLResponse:
 
 @app.get("/login", response_class=HTMLResponse)
 def pagina_login(request: Request):
-    if sessoes.ler(request.cookies.get(COOKIE)) and contas.get(sessoes.ler(request.cookies.get(COOKIE))):
+    if contas.ativo(sessoes.ler(request.cookies.get(COOKIE))):
         return RedirectResponse("/", 303)
     return _html("login.html")
 
@@ -129,26 +151,73 @@ class Login(BaseModel):
     senha: str
 
 
+ESPERA = {"pendente": "Your request is still waiting for an admin to approve it.",
+          "bloqueado": "Your access is blocked. Please talk to the office admin."}
+
+
 @app.post("/api/login")
 def entrar(d: Login, request: Request):
-    ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "?").split(",")[0].strip()
-    if tentativas.bloqueado(ip):
+    chaves = ("ip:" + _ip(request), "conta:" + d.login.strip().lower()[:120])
+    if any(tentativas.bloqueado(c) for c in chaves):
         return JSONResponse({"ok": False, "mensagem": "Too many wrong tries. Wait 15 minutes and try again."}, 429)
-    login = contas.entrar(d.login, d.senha)
+    login = contas.entrar(d.login, d.senha[:200])
     if not login:
-        tentativas.errou(ip)
-        time.sleep(1)
+        for c in chaves:
+            tentativas.errou(c)
         return JSONResponse({"ok": False, "mensagem": "Wrong username or password."}, 401)
-    tentativas.acertou(ip)
+    for c in chaves:
+        tentativas.acertou(c)
+    status = contas.status(contas.get(login))
+    if status != "ativo":
+        return JSONResponse({"ok": False, "mensagem": ESPERA.get(status, ESPERA["bloqueado"])}, 403)
     log.info("Signed in with password: %s", login)
     return _entrou(JSONResponse({"ok": True}), login)
 
 
+class Cadastro(BaseModel):
+    nome: str
+    email: str
+    senha: str
+
+
+@app.post("/api/cadastro")
+def cadastro(d: Cadastro, request: Request):
+    """Asks for access. The answer is the same whether or not the e-mail already has an account."""
+    if pedidos.bloqueado(_ip(request)):
+        return JSONResponse({"ok": False, "mensagem": "Too many requests. Try again in an hour."}, 429)
+    try:
+        contas.cadastrar(d.email, d.nome, d.senha)
+    except ValueError as e:
+        return {"ok": False, "mensagem": str(e)}
+    pedidos.errou(_ip(request))
+    return {"ok": True}
+
+
 @app.post("/api/sair")
-def sair():
+def sair(request: Request):
+    sessoes.sair(request.cookies.get(COOKIE))
     resp = JSONResponse({"ok": True})
     resp.delete_cookie(COOKIE, path="/")
     return resp
+
+
+class NovaSenha(BaseModel):
+    atual: str = ""
+    nova: str
+
+
+@app.post("/api/minha_senha")
+def minha_senha(d: NovaSenha, u: dict = Depends(usuario)):
+    chave = "senha:" + u["login"]
+    if tentativas.bloqueado(chave):
+        return {"ok": False, "mensagem": "Too many wrong tries. Wait 15 minutes and try again."}
+    try:
+        contas.trocar_senha(u["login"], d.atual, d.nova)
+    except ValueError as e:
+        tentativas.errou(chave)
+        return {"ok": False, "mensagem": str(e)}
+    sessoes.derrubar(u["login"])          # every other device has to sign in again
+    return _entrou(JSONResponse({"ok": True}), u["login"])
 
 
 @app.get("/auth/google")
@@ -168,14 +237,19 @@ def google_volta(request: Request, code: str = "", state: str = "", error: str =
     if not state or not secrets.compare_digest(state, request.cookies.get("docflow_g", "")):
         return RedirectResponse("/login?erro=google_expirou", 303)
     try:
-        email = google.email_de(code, _endereco(request) + "/auth/google/callback")
+        pessoa = google.pessoa(code, _endereco(request) + "/auth/google/callback")
     except Exception:  # noqa: BLE001
         log.exception("Google sign-in failed")
         return RedirectResponse("/login?erro=google_falhou", 303)
-    login = contas.google(email or "")
-    if not login:
-        log.info("Google account not allowed: %s", email)
-        return RedirectResponse("/login?erro=google_nao_permitido", 303)
+    if not pessoa:
+        return RedirectResponse("/login?erro=google_falhou", 303)
+    login = pessoa[0].strip().lower()
+    try:
+        status = contas.google(login, pessoa[1])
+    except ValueError:
+        return RedirectResponse("/login?erro=google_falhou", 303)
+    if status != "ativo":
+        return RedirectResponse(f"/login?erro={status}", 303)
     log.info("Signed in with Google: %s", login)
     resp = _entrou(RedirectResponse("/", 303), login)
     resp.delete_cookie("docflow_g", path="/")
@@ -192,8 +266,9 @@ def eu(u: dict = Depends(usuario)):
 def usuarios():
     c = google.config()
     return {"usuarios": [{"login": k, "nome": v.get("nome") or k, "senha": bool(v.get("senha")),
-                          "google": bool(v.get("google")), "admin": bool(v.get("admin"))}
-                         for k, v in sorted(contas.todos().items())],
+                          "google": bool(v.get("google")), "admin": bool(v.get("admin")), "status": contas.status(v)}
+                         for k, v in sorted(contas.todos().items(),
+                                            key=lambda i: (contas.status(i[1]) != "pendente", i[0]))],
             "google": {"client_id": c.get("client_id", ""), "secret": bool(c.get("client_secret")),
                        "ligado": google.ligado()}}
 
@@ -202,17 +277,36 @@ class Pessoa(BaseModel):
     login: str
     nome: str = ""
     senha: str = ""
-    google: bool = False
     admin: bool = False
 
 
 @app.post("/api/usuarios")
 def salvar_usuario(p: Pessoa, u: dict = Depends(admin)):
     try:
-        contas.salvar(p.login, p.nome, p.senha or None, p.google, p.admin)
+        contas.salvar(p.login, p.nome, p.senha or None, p.admin)
     except ValueError as e:
         return {"ok": False, "mensagem": str(e)}
+    if p.senha and p.login.strip().lower() != u["login"]:
+        sessoes.derrubar(p.login)
     log.info("%s saved the account %s", u["login"], p.login)
+    return {"ok": True}
+
+
+class Status(BaseModel):
+    login: str
+    status: str
+    admin: bool | None = None
+
+
+@app.post("/api/usuarios/status")
+def status_usuario(p: Status, u: dict = Depends(admin)):
+    try:
+        contas.mudar_status(p.login, p.status, p.admin)
+    except ValueError as e:
+        return {"ok": False, "mensagem": str(e)}
+    if p.status != "ativo":
+        sessoes.derrubar(p.login)
+    log.info("%s set %s to %s", u["login"], p.login, p.status)
     return {"ok": True}
 
 
@@ -226,6 +320,7 @@ def remover_usuario(r: Remover, u: dict = Depends(admin)):
         contas.remover(r.login)
     except ValueError as e:
         return {"ok": False, "mensagem": str(e)}
+    sessoes.derrubar(r.login)
     log.info("%s removed the account %s", u["login"], r.login)
     return {"ok": True}
 
@@ -313,8 +408,7 @@ def indice() -> list[tuple[str, int, list[str]]]:
 # ---------------------------------------------------------------- pages and data
 @app.get("/", response_class=HTMLResponse)
 def pagina(request: Request):
-    login = sessoes.ler(request.cookies.get(COOKIE))
-    if not (login and contas.get(login)):
+    if not contas.ativo(sessoes.ler(request.cookies.get(COOKIE))):
         return RedirectResponse("/login", 303)
     return _html("web.html")
 

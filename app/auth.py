@@ -1,8 +1,8 @@
-"""Sign-in for the scanner app: people with a username/e-mail and password, or a Google account the admin allowed.
+"""Sign-in for the scanner app, with a password or with Google. Only people an admin approved get in.
 
 Everything is kept on the server in the data folder (never in the code or in Dropbox):
   usuarios.json      people who may sign in (password stored only as a salted PBKDF2 hash)
-  sessao_segredo.txt secret that signs the session cookie
+  sessoes.json       who is signed in (only the SHA-256 of each session token)
   google.json        Google sign-in client ID and secret (typed by the admin on the Users screen)
 """
 import base64
@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -55,9 +56,21 @@ def _chave(login: str) -> str:
     return (login or "").strip().lower()
 
 
+def problema_na_senha(senha: str) -> str:
+    if len(senha) < 8:
+        return "The password needs at least 8 characters."
+    if len(senha) > 200:
+        return "The password is too long."
+    if not re.search(r"[A-Za-z]", senha) or not re.search(r"\d", senha):
+        return "Use at least one letter and one number in the password."
+    return ""
+
+
 class Contas:
-    """People who may sign in. A person has a login (username or e-mail), a name, an optional password,
-    whether they may use "Sign in with Google" (the login must then be their Google e-mail), and admin."""
+    """People and their access. status: pendente (asked for access) | ativo | bloqueado. Only "ativo" gets in.
+    Anyone may ask for access, with a password or with Google; an admin approves. Accounts saved before
+    this existed have no status and count as ativo."""
+    MAX_PENDENTES = 200
 
     def __init__(self, pasta: str):
         self.arq = os.path.join(pasta, "usuarios.json")
@@ -69,86 +82,157 @@ class Contas:
     def vazio(self) -> bool:
         return not self.todos()
 
-    def salvar(self, login: str, nome: str = "", senha: str | None = None, google: bool = False,
-               admin: bool = False, checar_tamanho: bool = True) -> dict:
-        k = _chave(login)
-        if not k or len(k) > 120:
-            raise ValueError("Type a username or e-mail.")
-        if checar_tamanho and senha and len(senha) < 8:
-            raise ValueError("The password needs at least 8 characters.")
-        with self.trava:
-            todos = self.todos()
-            u = todos.get(k, {})
-            u.update(nome=(nome or u.get("nome") or k).strip()[:80], google=bool(google), admin=bool(admin))
-            if senha:
-                u["senha"] = hash_senha(senha)
-            if not u.get("senha") and not u["google"]:
-                raise ValueError("Give a password or allow Google sign-in, or this person can't sign in.")
-            if google and "@" not in k:
-                raise ValueError("For Google sign-in the login must be the person's Google e-mail.")
-            todos[k] = u
-            if not any(x.get("admin") for x in todos.values()):
-                raise ValueError("At least one person must stay an admin.")
-            _gravar(self.arq, todos)
-            return u
-
-    def remover(self, login: str) -> None:
-        k = _chave(login)
-        with self.trava:
-            todos = self.todos()
-            todos.pop(k, None)
-            if todos and not any(x.get("admin") for x in todos.values()):
-                raise ValueError("At least one person must stay an admin.")
-            _gravar(self.arq, todos)
-
-    def entrar(self, login: str, senha: str) -> str | None:
-        k = _chave(login)
-        u = self.todos().get(k)
-        if u and confere_senha(senha, u.get("senha")):
-            return k
-        confere_senha(senha, hash_senha("x"))   # same time whether or not the person exists
-        return None
-
-    def google(self, email: str) -> str | None:
-        k = _chave(email)
-        u = self.todos().get(k)
-        return k if u and u.get("google") else None
+    @staticmethod
+    def status(u: dict | None) -> str:
+        return (u or {}).get("status", "ativo") if u else ""
 
     def get(self, login: str) -> dict | None:
         return self.todos().get(_chave(login))
 
+    def ativo(self, login: str | None) -> dict | None:
+        u = self.get(login) if login else None
+        return u if self.status(u) == "ativo" else None
+
+    def _guardar(self, todos: dict) -> None:
+        if not any(u.get("admin") and self.status(u) == "ativo" for u in todos.values()):
+            raise ValueError("At least one active person must stay an admin.")
+        _gravar(self.arq, todos)
+
+    def salvar(self, login: str, nome: str = "", senha: str | None = None, admin: bool = False,
+               conferir_senha: bool = True) -> dict:
+        """Admin adds or edits a person. A new person is active straight away."""
+        k = _chave(login)
+        if not k or len(k) > 120:
+            raise ValueError("Type a username or e-mail.")
+        if senha and conferir_senha and problema_na_senha(senha):
+            raise ValueError(problema_na_senha(senha))
+        with self.trava:
+            todos = self.todos()
+            u = todos.get(k) or {"status": "ativo"}
+            u.update(nome=(nome or u.get("nome") or k).strip()[:80], admin=bool(admin))
+            if senha:
+                u["senha"] = hash_senha(senha)
+            if not u.get("senha") and "@" not in k:
+                raise ValueError("Give a password, or use the person's Google e-mail as the login.")
+            todos[k] = u
+            self._guardar(todos)
+            return u
+
+    def mudar_status(self, login: str, status: str, admin: bool | None = None) -> None:
+        if status not in ("ativo", "bloqueado"):
+            raise ValueError("Unknown status.")
+        with self.trava:
+            todos = self.todos()
+            u = todos.get(_chave(login))
+            if not u:
+                raise ValueError("This person no longer exists.")
+            u["status"] = status
+            if admin is not None:
+                u["admin"] = bool(admin)
+            self._guardar(todos)
+
+    def remover(self, login: str) -> None:
+        with self.trava:
+            todos = self.todos()
+            todos.pop(_chave(login), None)
+            self._guardar(todos)
+
+    def trocar_senha(self, login: str, atual: str, nova: str) -> None:
+        with self.trava:
+            todos = self.todos()
+            u = todos[_chave(login)]
+            if u.get("senha") and not confere_senha(atual, u["senha"]):
+                raise ValueError("The current password is wrong.")
+            if problema_na_senha(nova):
+                raise ValueError(problema_na_senha(nova))
+            u["senha"] = hash_senha(nova)
+            _gravar(self.arq, todos)
+
+    def _pedir(self, todos: dict, k: str, u: dict) -> None:
+        if sum(self.status(x) == "pendente" for x in todos.values()) >= self.MAX_PENDENTES:
+            raise ValueError("Too many requests are waiting. Please talk to the office admin.")
+        todos[k] = {**u, "admin": False, "status": "pendente"}
+        _gravar(self.arq, todos)
+
+    def cadastrar(self, email: str, nome: str, senha: str) -> None:
+        """Someone asks for access with a password. An existing account is never touched."""
+        k, nome = _chave(email), " ".join((nome or "").split())[:80]
+        if len(nome) < 2:
+            raise ValueError("Type your name.")
+        if len(k) > 120 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[a-z]{2,}", k):
+            raise ValueError("Type a valid e-mail.")
+        if problema_na_senha(senha):
+            raise ValueError(problema_na_senha(senha))
+        h = hash_senha(senha)
+        with self.trava:
+            todos = self.todos()
+            if k not in todos:
+                self._pedir(todos, k, {"nome": nome, "senha": h})
+
+    def entrar(self, login: str, senha: str) -> str | None:
+        k = _chave(login)
+        u = self.todos().get(k)
+        if u and u.get("senha"):
+            return k if confere_senha(senha, u["senha"]) else None
+        hash_senha("x")   # same time whether or not the person exists
+        return None
+
+    def google(self, email: str, nome: str = "") -> str:
+        """Google confirmed this e-mail. Returns the account's status; an unknown e-mail becomes a request."""
+        k = _chave(email)
+        with self.trava:
+            todos = self.todos()
+            u = todos.get(k)
+            if not u:
+                self._pedir(todos, k, {"nome": (nome or k).strip()[:80], "google": True})
+                return "pendente"
+            if not u.get("google"):
+                u["google"] = True
+                if self.status(u) == "pendente":
+                    u.pop("senha", None)   # whoever typed this e-mail before may not be its owner
+                _gravar(self.arq, todos)
+            return self.status(u)
+
 
 class Sessoes:
-    """Signed session cookie: login + expiry, signed with a secret kept on the server."""
+    """Sessions live on the server, so they can be ended at any time. The cookie carries a random token;
+    only its SHA-256 is stored."""
 
     def __init__(self, pasta: str):
-        arq = os.path.join(pasta, "sessao_segredo.txt")
-        if not os.path.exists(arq):
-            with open(arq, "w", encoding="utf-8") as f:
-                f.write(secrets.token_urlsafe(48))
-            os.chmod(arq, 0o600)
-        self.segredo = open(arq, encoding="utf-8").read().strip().encode()
+        self.arq = os.path.join(pasta, "sessoes.json")
+        self.trava = threading.Lock()
 
-    def _assina(self, dados: str) -> str:
-        return base64.urlsafe_b64encode(hmac.new(self.segredo, dados.encode(), hashlib.sha256).digest()).decode().rstrip("=")
+    @staticmethod
+    def _h(token: str) -> str:
+        return hashlib.sha256(token.encode()).hexdigest()
 
-    def criar(self, login: str, horas: int = SESSAO_HORAS) -> str:
-        dados = base64.urlsafe_b64encode(json.dumps({"u": login, "e": int(time.time()) + horas * 3600}).encode()).decode()
-        return f"{dados}.{self._assina(dados)}"
+    def criar(self, login: str, horas: float = SESSAO_HORAS) -> str:
+        token, agora = secrets.token_urlsafe(32), time.time()
+        with self.trava:
+            vivas = {h: s for h, s in _ler(self.arq, {}).items() if s["e"] > agora}
+            vivas[self._h(token)] = {"u": login, "e": agora + horas * 3600}
+            _gravar(self.arq, vivas)
+        return token
 
-    def ler(self, valor: str | None) -> str | None:
-        try:
-            dados, assinatura = (valor or "").split(".")
-            if not hmac.compare_digest(assinatura, self._assina(dados)):
-                return None
-            d = json.loads(base64.urlsafe_b64decode(dados + "=" * (-len(dados) % 4)))
-            return d["u"] if d["e"] > time.time() else None
-        except Exception:  # noqa: BLE001
-            return None
+    def ler(self, token: str | None) -> str | None:
+        s = _ler(self.arq, {}).get(self._h(token)) if token and len(token) < 200 else None
+        return s["u"] if s and s["e"] > time.time() else None
+
+    def _filtrar(self, fica) -> None:
+        with self.trava:
+            _gravar(self.arq, {h: s for h, s in _ler(self.arq, {}).items() if fica(h, s)})
+
+    def sair(self, token: str | None) -> None:
+        if token:
+            self._filtrar(lambda h, s: h != self._h(token))
+
+    def derrubar(self, login: str) -> None:
+        """Signs this person out everywhere."""
+        self._filtrar(lambda h, s: s["u"] != _chave(login))
 
 
 class Tentativas:
-    """Slows down password guessing: after 10 wrong tries from one address, wait 15 minutes."""
+    """Too many tries from one key (an address or an account) must wait 15 minutes."""
 
     def __init__(self, limite: int = 10, janela: int = 900):
         self.limite, self.janela, self.erros = limite, janela, {}
@@ -198,8 +282,8 @@ class Google:
             "client_id": self.config()["client_id"], "redirect_uri": retorno, "response_type": "code",
             "scope": "openid email profile", "state": estado, "prompt": "select_account"})
 
-    def email_de(self, codigo: str, retorno: str) -> str | None:
-        """Exchanges Google's one-time code for the person's verified e-mail."""
+    def pessoa(self, codigo: str, retorno: str) -> tuple[str, str] | None:
+        """Exchanges Google's one-time code for the person's verified e-mail and name."""
         c = self.config()
         corpo = urllib.parse.urlencode({"code": codigo, "client_id": c["client_id"], "client_secret": c["client_secret"],
                                         "redirect_uri": retorno, "grant_type": "authorization_code"}).encode()
@@ -208,4 +292,4 @@ class Google:
         req = urllib.request.Request(self.USUARIO, headers={"Authorization": f"Bearer {token}"})
         with urllib.request.urlopen(req, timeout=15) as r:
             info = json.load(r)
-        return info.get("email") if info.get("email_verified") else None
+        return (info["email"], info.get("name", "")) if info.get("email") and info.get("email_verified") is True else None
