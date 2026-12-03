@@ -34,6 +34,29 @@ header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .pill.on { background: var(--ok-soft); color: var(--ok); }
 .pill.on::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
 .pill.off { background: var(--warn-soft); color: var(--warn); }
+.quem { margin-left: auto; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: .85rem; color: var(--muted); }
+.quem b { color: var(--ink); font-weight: 500; }
+/* people & sign-in screen (admin) */
+#contas { position: fixed; inset: 0; background: rgba(10, 16, 24, .45); z-index: 20; display: grid; place-items: center;
+  padding: max(16px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px)); }
+.ct { background: var(--panel); border-radius: 12px; border: 1px solid var(--line); width: min(760px, 100%); max-height: 100%; overflow-y: auto; display: grid; gap: 0; }
+.ct section { padding: 14px 16px; border-bottom: 1px solid var(--line); display: grid; gap: 10px; }
+.ct h3 { margin: 0; font-size: 1rem; }
+.ct h4 { margin: 0; font-size: .9rem; }
+.ct p { margin: 0; color: var(--muted); font-size: .85rem; }
+.ct table { width: 100%; border-collapse: collapse; font-size: .86rem; }
+.ct td, .ct th { text-align: left; padding: 7px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.ct th { font-weight: 500; color: var(--muted); font-size: .76rem; text-transform: uppercase; letter-spacing: .04em; }
+.ct .tab { overflow-x: auto; }
+.ct .grade { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+.ct label { display: grid; gap: 3px; font-size: .8rem; font-weight: 500; }
+.ct label.chk { display: flex; gap: 8px; align-items: center; font-weight: 400; font-size: .86rem; }
+.ct input[type=text], .ct input[type=password], .ct input[type=email] { font: .92rem var(--f-body); padding: 8px 10px; border-radius: 7px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); min-width: 0; }
+.ct ol { margin: 0; padding-left: 20px; font-size: .86rem; display: grid; gap: 4px; }
+.ct code { font: .8rem var(--f-mono); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; overflow-wrap: anywhere; }
+.aviso { border-radius: 8px; padding: 8px 10px; font-size: .86rem; }
+.aviso.ok { background: var(--ok-soft); color: var(--ok); }
+.aviso.err { background: var(--err-soft); color: var(--err); }
 .main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 14px; min-height: 0; }
 @media (max-width: 860px) { .app { height: auto; } .main { grid-template-columns: minmax(0, 1fr); } .chat { min-height: 420px; } }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; min-height: 0; display: flex; flex-direction: column; }
@@ -126,6 +149,7 @@ details summary { cursor: pointer; color: var(--accent); font-size: .82rem; marg
   <header>
     <div class="logo">Docflow <span>· Scanner</span></div>
     <span class="pill on" id="status">Connected</span>
+    <div class="quem"><span>Signed in as <b id="eu">…</b></span><button class="b" type="button" id="btnContas" hidden>Users</button><button class="b" type="button" id="btnSair">Sign out</button></div>
   </header>
   <div class="main">
     <section class="panel" aria-labelledby="qh">
@@ -148,6 +172,44 @@ details summary { cursor: pointer; color: var(--accent); font-size: .82rem; marg
         </div>
         <div class="hint">Examples: <code>move 5715 5716 to AN1000 / AN1000BL / 11</code> · <code>5715 to Bizisc letters</code> · <code>move all to Bizisc / Other</code>. You can also paste a folder path copied from File Explorer. Without numbers, the ticked scans are used.</div>
       </form>
+    </section>
+  </div>
+</div>
+
+<div id="contas" hidden role="dialog" aria-modal="true" aria-labelledby="ctTitulo">
+  <div class="ct">
+    <section style="grid-template-columns: 1fr auto; align-items: start;"><div><h3 id="ctTitulo">Users and sign-in</h3><p>Who can open this app. Only admins see this screen.</p></div><button class="b" type="button" id="ctFechar">Close</button></section>
+    <section><div class="tab"><table><thead><tr><th>Name</th><th>Login</th><th>Password</th><th>Google</th><th>Admin</th><th></th></tr></thead><tbody id="ctLista"></tbody></table></div></section>
+    <section>
+      <h4 id="ctFormTit">Add a person</h4>
+      <form id="ctForm" class="grade" autocomplete="off">
+        <label for="cNome">Name<input type="text" id="cNome" placeholder="Maria Silva"></label>
+        <label for="cLogin">Username or e-mail<input type="text" id="cLogin" placeholder="maria@company.co.uk" required autocapitalize="none"></label>
+        <label for="cSenha">Password <span style="font-weight:400;color:var(--muted)" id="cSenhaDica">(8+ characters, optional if Google)</span><input type="password" id="cSenha" autocomplete="new-password"></label>
+        <div style="display:grid;gap:6px;align-content:end">
+          <label class="chk"><input type="checkbox" id="cGoogle"> May sign in with Google (login must be their Google e-mail)</label>
+          <label class="chk"><input type="checkbox" id="cAdmin"> Admin (can manage users)</label>
+        </div>
+        <div class="acts" style="grid-column:1/-1"><button class="b p" type="submit" id="cSalvar">Add person</button><button class="b" type="button" id="cLimpar">Clear</button></div>
+      </form>
+      <div id="ctMsg" class="aviso" hidden></div>
+    </section>
+    <section>
+      <h4>Sign in with Google <span id="gEstado" class="pill off" style="margin-left:6px">Off</span></h4>
+      <p>One-time setup. It needs a free Google sign-in key from the Google account that manages the office.</p>
+      <ol>
+        <li>Open <a href="https://console.cloud.google.com/auth/clients/create" target="_blank" rel="noopener">Google Cloud → Create OAuth client</a> (if asked, create a project called <b>Docflow</b> and fill the consent screen: app name Docflow, your e-mail, audience <b>External</b> or <b>Internal</b>).</li>
+        <li>Application type: <b>Web application</b>. Name: <b>Docflow</b>.</li>
+        <li>Authorised JavaScript origins: <code id="gOrigem"></code></li>
+        <li>Authorised redirect URIs: <code id="gRetorno"></code></li>
+        <li>Press <b>Create</b>, then copy the <b>Client ID</b> and <b>Client secret</b> into the boxes below.</li>
+      </ol>
+      <form id="gForm" class="grade" autocomplete="off">
+        <label for="gId">Client ID<input type="text" id="gId" placeholder="…apps.googleusercontent.com"></label>
+        <label for="gSegredo">Client secret<input type="password" id="gSegredo" placeholder="" autocomplete="off"></label>
+        <div class="acts" style="grid-column:1/-1"><button class="b p" type="submit">Save Google sign-in</button></div>
+      </form>
+      <div id="gMsg" class="aviso" hidden></div>
     </section>
   </div>
 </div>
@@ -178,6 +240,7 @@ if (window.pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.clo
 
 async function api(url, corpo) {
   const r = await fetch(url, corpo ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(corpo) } : {});
+  if (r.status === 401) { location.href = "/login"; throw new Error("signed out"); }
   if (!r.ok) throw new Error((await r.text()) || r.status);
   return r.json();
 }
@@ -415,6 +478,67 @@ function confirmar() {
     if (ok) fechar(); else mostrarDestino();
   };
 }
+
+// ---------- who is signed in, people and sign-in (admin) ----------
+let eu = null;
+api("/api/eu").then(u => { eu = u; $("#eu").textContent = u.nome; $("#btnContas").hidden = !u.admin; }).catch(() => {});
+$("#btnSair").onclick = async () => { try { await api("/api/sair", {}); } catch (e) {} location.href = "/login"; };
+function aviso(el, texto, ok) { el.textContent = texto; el.className = "aviso " + (ok ? "ok" : "err"); el.hidden = !texto; }
+function limparForm() {
+  $("#ctForm").reset(); $("#cLogin").readOnly = false; $("#ctFormTit").textContent = "Add a person";
+  $("#cSalvar").textContent = "Add person"; $("#cSenhaDica").textContent = "(8+ characters, optional if Google)";
+}
+async function carregarContas() {
+  const d = await api("/api/usuarios");
+  $("#ctLista").innerHTML = d.usuarios.map((u, i) => `<tr><td>${esc(u.nome)}</td><td style="font-family:var(--f-mono);font-size:.8rem">${esc(u.login)}</td>
+    <td>${u.senha ? "Yes" : "—"}</td><td>${u.google ? "Yes" : "—"}</td><td>${u.admin ? "Yes" : "—"}</td>
+    <td style="white-space:nowrap"><button class="b" type="button" data-e="${i}">Edit</button> <button class="b" type="button" data-r="${i}">Remove</button></td></tr>`).join("");
+  $("#ctLista").querySelectorAll("[data-e]").forEach(b => b.onclick = () => {
+    const u = d.usuarios[b.dataset.e];
+    $("#cNome").value = u.nome; $("#cLogin").value = u.login; $("#cLogin").readOnly = true; $("#cSenha").value = "";
+    $("#cGoogle").checked = u.google; $("#cAdmin").checked = u.admin;
+    $("#ctFormTit").textContent = "Edit " + u.nome; $("#cSalvar").textContent = "Save changes";
+    $("#cSenhaDica").textContent = "(leave empty to keep the current one)"; $("#cNome").focus();
+  });
+  $("#ctLista").querySelectorAll("[data-r]").forEach(b => b.onclick = () => {
+    const u = d.usuarios[b.dataset.r], td = b.parentElement;
+    td.innerHTML = `Remove ${esc(u.nome)}? <button class="b p" type="button" data-s>Yes, remove</button> <button class="b" type="button" data-n>No</button>`;
+    td.querySelector("[data-n]").onclick = carregarContas;
+    td.querySelector("[data-s]").onclick = async () => {
+      const r = await api("/api/usuarios/remover", { login: u.login });
+      aviso($("#ctMsg"), r.ok ? `${u.nome} can no longer sign in.` : r.mensagem, r.ok);
+      if (r.ok && eu && u.login === eu.login) { location.href = "/login"; return; }
+      carregarContas();
+    };
+  });
+  $("#gEstado").textContent = d.google.ligado ? "On" : "Off"; $("#gEstado").className = "pill " + (d.google.ligado ? "on" : "off");
+  $("#gId").value = d.google.client_id || "";
+  $("#gSegredo").placeholder = d.google.secret ? "Saved — type only to replace it" : "Paste the client secret";
+  const g = await api("/api/google");
+  $("#gOrigem").textContent = g.origem; $("#gRetorno").textContent = g.retorno;
+}
+$("#btnContas").onclick = async () => { limparForm(); aviso($("#ctMsg"), ""); aviso($("#gMsg"), ""); $("#contas").hidden = false; try { await carregarContas(); } catch (e) {} };
+$("#ctFechar").onclick = () => { $("#contas").hidden = true; };
+$("#contas").addEventListener("click", e => { if (e.target.id === "contas") $("#contas").hidden = true; });
+$("#cLimpar").onclick = limparForm;
+$("#ctForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const dados = { nome: $("#cNome").value, login: $("#cLogin").value, senha: $("#cSenha").value, google: $("#cGoogle").checked, admin: $("#cAdmin").checked };
+  try {
+    const r = await api("/api/usuarios", dados);
+    aviso($("#ctMsg"), r.ok ? `Saved. ${dados.nome || dados.login} can sign in${dados.google ? " (also with Google)" : ""}.` : r.mensagem, r.ok);
+    if (r.ok) { limparForm(); carregarContas(); }
+  } catch (x) { aviso($("#ctMsg"), "I couldn't save. Try again.", false); }
+});
+$("#gForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  try {
+    const r = await api("/api/google", { client_id: $("#gId").value, client_secret: $("#gSegredo").value });
+    aviso($("#gMsg"), r.ok ? (r.ligado ? "Google sign-in is on. The button now shows on the sign-in page." : "Saved. Add the client secret too to turn it on.") : r.mensagem, r.ok);
+    $("#gSegredo").value = ""; carregarContas();
+  } catch (x) { aviso($("#gMsg"), "I couldn't save. Try again.", false); }
+});
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#contas").hidden) $("#contas").hidden = true; });
 
 fila(); setInterval(fila, 15000);
 msg(`Hello! Each scan waiting is on the left with a picture of its first page. Tap the picture to open it in full.<br><br>

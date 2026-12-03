@@ -2,8 +2,9 @@
 or many, and sends them to a folder by choosing it on the folder map or by typing a path command
 ("move 5715 5716 to AN1000 / AN1000BL / 11").
 
-Runs on the server (behind Caddy, with HTTPS) and talks straight to Dropbox. Login: user "scanner" and the
-password generated on first use (kept in /data/app_senha.txt and sent to Dropbox "Docflow/Senha do app.txt").
+Runs on the server (behind Caddy, with HTTPS) and talks straight to Dropbox. Sign-in page with username/e-mail and
+password, or "Sign in with Google" for e-mails the admin allowed (Users screen). The first account is "scanner" with
+the password generated on first use (kept in /data/app_senha.txt and sent to Dropbox "Docflow/Senha do app.txt").
 Rules: it only moves after the operator confirms, never creates folders, never deletes anything, and only
 moves into folders under the allowed roots.
 """
@@ -15,12 +16,12 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from fastapi import Depends, FastAPI, HTTPException
-from fastapi.responses import HTMLResponse, Response
-from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
 from . import config as cfgmod
+from .auth import Contas, Google, Sessoes, Tentativas
 from .comandos import escolher_scans, interpretar, normalizar, resolver
 from .dropbox_client import DropboxClient
 from .registro import Registro
@@ -64,19 +65,188 @@ def _senha() -> str:
     return senha
 
 
-SENHA = _senha()
-seguranca = HTTPBasic()
+# ---------------------------------------------------------------- sign-in
+contas = Contas(cfg.dados_dir)
+sessoes = Sessoes(cfg.dados_dir)
+tentativas = Tentativas()
+google = Google(cfg.dados_dir)
+COOKIE = "docflow_sessao"
+COOKIE_SEGURO = os.environ.get("COOKIE_SEGURO", "sim").lower() != "nao"
+if contas.vazio():
+    # first start with the sign-in page: the old shared account becomes the first admin
+    contas.salvar(USUARIO, "Scanner", _senha(), google=False, admin=True, checar_tamanho=False)
 
 
-def autenticar(cred: HTTPBasicCredentials = Depends(seguranca)) -> None:
-    ok_u = secrets.compare_digest(cred.username.encode(), USUARIO.encode())
-    ok_s = secrets.compare_digest(cred.password.encode(), SENHA.encode())
-    if not (ok_u and ok_s):
-        time.sleep(1)  # slows down password guessing
-        raise HTTPException(401, "Wrong user or password", headers={"WWW-Authenticate": "Basic"})
+def _endereco(request: Request) -> str:
+    """The app's public address (the first one in DOMINIO), so Google always returns to the same place."""
+    dominio = os.environ.get("DOMINIO", "").split(",")[0].strip()
+    return f"https://{dominio}" if dominio else str(request.base_url).rstrip("/")
+
+
+def usuario(request: Request) -> dict:
+    login = sessoes.ler(request.cookies.get(COOKIE))
+    u = contas.get(login) if login else None
+    if not u:
+        raise HTTPException(401, "Please sign in again.")
+    return {"login": login, "nome": u.get("nome") or login, "admin": bool(u.get("admin"))}
+
+
+def admin(u: dict = Depends(usuario)) -> dict:
+    if not u["admin"]:
+        raise HTTPException(403, "Only an admin can do this.")
+    return u
+
+
+def _entrou(resp: Response, login: str) -> Response:
+    resp.set_cookie(COOKIE, sessoes.criar(login), max_age=12 * 3600, httponly=True, secure=COOKIE_SEGURO,
+                    samesite="lax", path="/")
+    return resp
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+
+def _html(nome: str) -> HTMLResponse:
+    with open(os.path.join(os.path.dirname(__file__), nome), encoding="utf-8") as f:
+        # never cached: after an update, a reload shows the new version
+        return HTMLResponse(f.read(), headers={"Cache-Control": "no-store"})
+
+
+@app.get("/login", response_class=HTMLResponse)
+def pagina_login(request: Request):
+    if sessoes.ler(request.cookies.get(COOKIE)) and contas.get(sessoes.ler(request.cookies.get(COOKIE))):
+        return RedirectResponse("/", 303)
+    return _html("login.html")
+
+
+@app.get("/api/login_info")
+def login_info():
+    return {"google": google.ligado()}
+
+
+class Login(BaseModel):
+    login: str
+    senha: str
+
+
+@app.post("/api/login")
+def entrar(d: Login, request: Request):
+    ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "?").split(",")[0].strip()
+    if tentativas.bloqueado(ip):
+        return JSONResponse({"ok": False, "mensagem": "Too many wrong tries. Wait 15 minutes and try again."}, 429)
+    login = contas.entrar(d.login, d.senha)
+    if not login:
+        tentativas.errou(ip)
+        time.sleep(1)
+        return JSONResponse({"ok": False, "mensagem": "Wrong username or password."}, 401)
+    tentativas.acertou(ip)
+    log.info("Signed in with password: %s", login)
+    return _entrou(JSONResponse({"ok": True}), login)
+
+
+@app.post("/api/sair")
+def sair():
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(COOKIE, path="/")
+    return resp
+
+
+@app.get("/auth/google")
+def google_inicio(request: Request):
+    if not google.ligado():
+        return RedirectResponse("/login?erro=google_off", 303)
+    estado = secrets.token_urlsafe(24)
+    resp = RedirectResponse(google.url_login(_endereco(request) + "/auth/google/callback", estado), 303)
+    resp.set_cookie("docflow_g", estado, max_age=600, httponly=True, secure=COOKIE_SEGURO, samesite="lax", path="/")
+    return resp
+
+
+@app.get("/auth/google/callback")
+def google_volta(request: Request, code: str = "", state: str = "", error: str = ""):
+    if error or not code:
+        return RedirectResponse("/login?erro=google_cancelado", 303)
+    if not state or not secrets.compare_digest(state, request.cookies.get("docflow_g", "")):
+        return RedirectResponse("/login?erro=google_expirou", 303)
+    try:
+        email = google.email_de(code, _endereco(request) + "/auth/google/callback")
+    except Exception:  # noqa: BLE001
+        log.exception("Google sign-in failed")
+        return RedirectResponse("/login?erro=google_falhou", 303)
+    login = contas.google(email or "")
+    if not login:
+        log.info("Google account not allowed: %s", email)
+        return RedirectResponse("/login?erro=google_nao_permitido", 303)
+    log.info("Signed in with Google: %s", login)
+    resp = _entrou(RedirectResponse("/", 303), login)
+    resp.delete_cookie("docflow_g", path="/")
+    return resp
+
+
+@app.get("/api/eu")
+def eu(u: dict = Depends(usuario)):
+    return u
+
+
+# ---------------------------------------------------------------- people (admin)
+@app.get("/api/usuarios", dependencies=[Depends(admin)])
+def usuarios():
+    c = google.config()
+    return {"usuarios": [{"login": k, "nome": v.get("nome") or k, "senha": bool(v.get("senha")),
+                          "google": bool(v.get("google")), "admin": bool(v.get("admin"))}
+                         for k, v in sorted(contas.todos().items())],
+            "google": {"client_id": c.get("client_id", ""), "secret": bool(c.get("client_secret")),
+                       "ligado": google.ligado()}}
+
+
+class Pessoa(BaseModel):
+    login: str
+    nome: str = ""
+    senha: str = ""
+    google: bool = False
+    admin: bool = False
+
+
+@app.post("/api/usuarios")
+def salvar_usuario(p: Pessoa, u: dict = Depends(admin)):
+    try:
+        contas.salvar(p.login, p.nome, p.senha or None, p.google, p.admin)
+    except ValueError as e:
+        return {"ok": False, "mensagem": str(e)}
+    log.info("%s saved the account %s", u["login"], p.login)
+    return {"ok": True}
+
+
+class Remover(BaseModel):
+    login: str
+
+
+@app.post("/api/usuarios/remover")
+def remover_usuario(r: Remover, u: dict = Depends(admin)):
+    try:
+        contas.remover(r.login)
+    except ValueError as e:
+        return {"ok": False, "mensagem": str(e)}
+    log.info("%s removed the account %s", u["login"], r.login)
+    return {"ok": True}
+
+
+class GoogleCfg(BaseModel):
+    client_id: str = ""
+    client_secret: str = ""
+
+
+@app.get("/api/google", dependencies=[Depends(admin)])
+def google_info(request: Request):
+    return {"retorno": _endereco(request) + "/auth/google/callback", "origem": _endereco(request)}
+
+
+@app.post("/api/google", dependencies=[Depends(admin)])
+def google_salvar(g: GoogleCfg):
+    try:
+        google.salvar(g.client_id, g.client_secret or None)
+    except ValueError as e:
+        return {"ok": False, "mensagem": str(e)}
+    return {"ok": True, "ligado": google.ligado()}
 
 
 def _scans():
@@ -141,11 +311,12 @@ def indice() -> list[tuple[str, int, list[str]]]:
 
 
 # ---------------------------------------------------------------- pages and data
-@app.get("/", response_class=HTMLResponse, dependencies=[Depends(autenticar)])
-def pagina():
-    with open(os.path.join(os.path.dirname(__file__), "web.html"), encoding="utf-8") as f:
-        # never cached: after an update, a reload shows the new version
-        return HTMLResponse(f.read(), headers={"Cache-Control": "no-store"})
+@app.get("/", response_class=HTMLResponse)
+def pagina(request: Request):
+    login = sessoes.ler(request.cookies.get(COOKIE))
+    if not (login and contas.get(login)):
+        return RedirectResponse("/login", 303)
+    return _html("web.html")
 
 
 def _scan_json(a):
@@ -153,12 +324,12 @@ def _scan_json(a):
             "hora": datetime.fromtimestamp(a.modificado, timezone.utc).astimezone().strftime("%d/%m %H:%M")}
 
 
-@app.get("/api/scans", dependencies=[Depends(autenticar)])
+@app.get("/api/scans", dependencies=[Depends(usuario)])
 def scans():
     return [_scan_json(a) for a in _scans()]
 
 
-@app.get("/api/arquivo", dependencies=[Depends(autenticar)])
+@app.get("/api/arquivo", dependencies=[Depends(usuario)])
 def arquivo(caminho: str):
     """The scan itself, to show its first page and open it in full. Only files waiting in Scans."""
     arq = {a.caminho: a for a in _scans()}.get(caminho)
@@ -170,7 +341,7 @@ def arquivo(caminho: str):
                              "Content-Disposition": f'inline; filename="{arq.nome.encode("ascii", "ignore").decode()}"'})
 
 
-@app.get("/api/pastas", dependencies=[Depends(autenticar)])
+@app.get("/api/pastas", dependencies=[Depends(usuario)])
 def pastas(caminho: str = ""):
     if not caminho.strip("/"):
         return {"caminho": "", "trilha": [], "pastas": [{"nome": r.split("/")[-1], "caminho": r} for r in RAIZES]}
@@ -184,7 +355,7 @@ def pastas(caminho: str = ""):
     return {"caminho": c, "trilha": _rotulo(c), "pastas": [{"nome": n, "caminho": f"{c}/{n}"} for n in nomes]}
 
 
-@app.get("/api/buscar", dependencies=[Depends(autenticar)])
+@app.get("/api/buscar", dependencies=[Depends(usuario)])
 def buscar(q: str = ""):
     palavras = normalizar(q).split()
     if not palavras:
@@ -207,7 +378,7 @@ class Comando(BaseModel):
     selecionados: list[str] = []
 
 
-@app.post("/api/comando", dependencies=[Depends(autenticar)])
+@app.post("/api/comando", dependencies=[Depends(usuario)])
 def comando(c: Comando):
     """Works out which scans and which folder a typed command means. Moves nothing."""
     cmd = interpretar(c.texto)
@@ -233,8 +404,8 @@ class Envio(BaseModel):
     controle: bool = True     # update Controle.xlsx now (the app sends big moves in batches; only the last one updates it)
 
 
-@app.post("/api/mover", dependencies=[Depends(autenticar)])
-def mover(e: Envio):
+@app.post("/api/mover")
+def mover(e: Envio, u: dict = Depends(usuario)):
     """Moves one or many scans into one existing folder. No limit on how many."""
     if not e.arquivos:
         return {"ok": False, "mensagem": "Tick at least one scan."}
@@ -261,7 +432,7 @@ def mover(e: Envio):
             continue
         registro.inserir(
             status="OK", cliente=trilha[1] if len(trilha) > 1 else trilha[0],
-            servico=" / ".join(trilha[2:]) or None, motivo=f"app: {(e.origem or 'folder map')[:200]}",
+            servico=" / ".join(trilha[2:]) or None, motivo=f"app ({u['nome']}): {(e.origem or 'folder map')[:200]}",
             arquivo_original=arq.nome, caminho_original=arq.caminho, caminho_final=final,
             hash_arquivo=arq.content_hash or None,
         )

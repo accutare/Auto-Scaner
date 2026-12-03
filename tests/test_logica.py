@@ -677,6 +677,51 @@ class TestCaminhoColado(unittest.TestCase):
         self.assertEqual(d.caminho, self.M + "/Client Data/AV1000- Aveiro, Vanusa de/Test")
 
 
+class TestLogin(unittest.TestCase):
+    def test_contas_sessoes_google(self):
+        from app.auth import Contas, Google, Sessoes, Tentativas
+        d = tempfile.mkdtemp()
+        c = Contas(d)
+        self.assertTrue(c.vazio())
+        c.salvar("Scanner", "Scanner", "senha-antiga-123", admin=True)
+        self.assertEqual(c.entrar("scanner", "senha-antiga-123"), "scanner")
+        self.assertIsNone(c.entrar("scanner", "errada"))
+        self.assertNotIn("senha-antiga-123", open(os.path.join(d, "usuarios.json")).read())
+        with self.assertRaises(ValueError):
+            c.salvar("maria", "Maria", "curta")                  # short password
+        with self.assertRaises(ValueError):
+            c.salvar("maria", "Maria", None, google=True)        # Google needs an e-mail login
+        with self.assertRaises(ValueError):
+            c.salvar("ninguem@x.com", "N", None, google=False)   # no way to sign in
+        c.salvar("Maria@Office.co.uk", "Maria", None, google=True)
+        self.assertEqual(c.google("maria@office.co.uk"), "maria@office.co.uk")
+        self.assertIsNone(c.google("outra@gmail.com"))
+        self.assertIsNone(c.entrar("maria@office.co.uk", ""))     # Google-only: no password sign-in
+        with self.assertRaises(ValueError):
+            c.remover("scanner")                                 # last admin stays
+        c.salvar("maria@office.co.uk", "Maria", None, google=True, admin=True)
+        c.remover("scanner")
+        self.assertIsNone(c.get("scanner"))
+        s = Sessoes(d)
+        tok = s.criar("maria@office.co.uk")
+        self.assertEqual(s.ler(tok), "maria@office.co.uk")
+        self.assertIsNone(s.ler(tok[:-2] + "xx"))
+        self.assertIsNone(s.ler(s.criar("x", horas=-1)))
+        self.assertIsNone(s.ler("lixo"))
+        t = Tentativas(limite=2)
+        t.errou("1"); self.assertFalse(t.bloqueado("1")); t.errou("1"); self.assertTrue(t.bloqueado("1"))
+        g = Google(d)
+        self.assertFalse(g.ligado())
+        with self.assertRaises(ValueError):
+            g.salvar("abc", "s")
+        g.salvar("123-abc.apps.googleusercontent.com", "segredo")
+        self.assertTrue(g.ligado())
+        g.salvar("123-abc.apps.googleusercontent.com", None)     # empty secret keeps the saved one
+        self.assertTrue(g.ligado())
+        self.assertIn("redirect_uri=https%3A%2F%2Fdocflow.example%2Fauth%2Fgoogle%2Fcallback",
+                      g.url_login("https://docflow.example/auth/google/callback", "st"))
+
+
 class TestMapa(unittest.TestCase):
     def test_mapa(self):
         from app.mapa import codigo_de, montar, planilha
